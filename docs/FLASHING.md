@@ -12,7 +12,7 @@ build. **Doing this from stock erases the tablet.**
 | `device-check.ps1` (EFS backup + layout check) | [`scripts/device-check.ps1`](../scripts/device-check.ps1) in this repo (or *Code > Download ZIP*) |
 | Odin 3.10.7 | Samsung's Windows flasher; not hosted here, widely mirrored |
 | Samsung USB driver, Android SDK Platform-Tools (adb) | Samsung and Google |
-| Optional: microG Services + Companion 0.3.17 or newer | [microG releases](https://github.com/microg/GmsCore/releases) / [microg.org](https://microg.org/download.html) |
+| Optional: microG Services + Companion 0.3.18 (`com.google.android.gms-….apk`, `com.android.vending-….apk`; not the `-hw`, `.asc` or `-user` files) | [microG 0.3.18](https://github.com/microg/GmsCore/releases/tag/v0.3.18.252432) / [microg.org](https://microg.org/download.html) |
 
 **Buttons:** the SM-T670 has no Home button. **Download mode:** power off, then hold
 **Power + Volume Up + Volume Down** until the warning screen, and press **Volume Up** to continue.
@@ -69,15 +69,17 @@ ever fails to finish, the kernel restarts into recovery after 15 minutes, with t
 
 **6. Setup wizard.** The ROM already has the performance tuning (0.5x animations, 60 Hz,
 1 cached app, battery %, core apps speed-compiled). Everything after this is optional.
-- **Apps:** to install an APK (e.g. microG), turn on USB debugging again and run
-  `adb install --no-streaming <file>.apk`.
+- **Apps:** APKs (e.g. microG, which is two normal apps, not a recovery zip) can be installed
+  without a PC: copy them to the tablet or SD card and open them in the **Files** app (allow
+  installing from that source when asked; microG Services first, then the Companion). From a PC:
+  turn on USB debugging again and run `adb install --no-streaming <file>.apk`.
 - **gvwifi Tweaks** (in the app drawer): if you installed microG, open it and tap **Apply**
   to grant microG its permissions and battery exemption. It can also disable unused system
   apps (one checkbox each; untick any you use). Nothing changes until you tap Apply.
 - PC alternative: [`scripts/post-install.ps1`](../scripts/post-install.ps1) does the same over adb.
 
 ## Notes
-- **microG:** use official microG 0.3.17 or newer. It includes Google Play's *Age Signals*
+- **microG:** use official microG 0.3.18 (any official release from 0.3.17 on works). It includes Google Play's *Age Signals*
   service, which some apps require. Builds after 20261011 no longer accept this ROM's earlier
   maintainer-built Companion. If you installed it, uninstall `com.android.vending` first (the signatures differ), then install the
   official one. Apps installed before the new Companion may show a Google Play license error;
