@@ -78,6 +78,23 @@ ever fails to finish, the kernel restarts into recovery after 15 minutes, with t
   apps (one checkbox each; untick any you use). Nothing changes until you tap Apply.
 - PC alternative: [`scripts/post-install.ps1`](../scripts/post-install.ps1) does the same over adb.
 
+## Optional: Google apps (GApps) instead of microG
+Tested 2026-11-28 on 20261016 with [MindTheGapps 16.0.0 **arm**](https://github.com/MindTheGapps/16.0.0-arm/releases)
+(20261023) from an SD card in LineageOS Recovery: Google sign-in, Play Store and YouTube work.
+- Use the **arm** package (this ROM runs 32-bit apps), not arm64.
+- Install it in the same recovery session as the ROM, before the first boot: **Format data** >
+  ROM zip > MindTheGapps zip (answer **Yes** at "Signature verification failed, install anyway?")
+  > *Reboot system now*. Adding it to an already-booted ROM needs a Format Data first.
+- Don't combine it with microG.
+- Expect it to be **noticeably slower than microG**: Google's services use about 300 MB more RAM, so
+  this 2 GB tablet swaps a lot. Disabling the **Google** app and **Digital Wellbeing** (Settings >
+  Apps) gives back about 115 MB. During setup, Play Services may stop a few times while it updates
+  itself, and the first Play Store installs can fail until the Store has updated; both settle.
+- With **TWRP**: after Format Data, `/data` must be empty when Android first boots. After installing,
+  run `rm -rf /data/cache && reboot` in *Advanced > Terminal* instead of TWRP's reboot button. If a
+  first boot already went straight back to TWRP: Format Data again, then the same command (ROM and
+  GApps stay installed). Details in the [twrp-gvwifi README](https://github.com/gvwifi-los23/twrp-gvwifi#device-tree-notes).
+
 ## Notes
 - **microG:** use official microG 0.3.18 (any official release from 0.3.17 on works). It includes Google Play's *Age Signals*
   service, which some apps require. Builds after 20261011 no longer accept this ROM's earlier
