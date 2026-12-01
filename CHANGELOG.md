@@ -8,7 +8,7 @@ SHA-256 `2dc6b85a…bfc0`, recovery tar `09ff8f4e…4171`.
 
 ---
 
-## Kernel: `kernel/samsung/universal7580` (17 patches)
+## Kernel: `kernel/samsung/universal7580` (18 patches)
 
 | Patch | Change | Why |
 |---|---|---|
@@ -29,6 +29,7 @@ SHA-256 `2dc6b85a…bfc0`, recovery tar `09ff8f4e…4171`.
 | 0015 ION: keep multi-heap allocations out of secure heaps (since build 20261014) | `__ion_alloc()` skips a secure heap (`secure` in the device tree, e.g. `video`) for an unprotected request that names more than one heap; new helper `ion_heap_is_secure()` | Android 16's Codec2 ION allocator asks for every heap (`~0`), so a software decoder's buffer (a 32 KB Vorbis block at boot, kept by a leaked reference) landed in the secure `video` heap. While any unprotected buffer sits there the heap can't switch to protected mode, so every protected allocation failed with EPERM and secure video decoding could not start. Requests that name only the secure heap (Exynos OMX) are unchanged. Verified: the heap stays empty after boot and enters protected mode on demand; Widevine L3 playback (720p, hardware decoder) still works |
 | 0016 serial: no magic SysRq from the UARTs (since build 20261015) | `SUPPORT_SYSRQ` no longer defined in `drivers/tty/serial/samsung.c` | **The warm-reboot hang.** On a warm reboot (TWRP → system, `adb reboot`, system → recovery) UART1 (`13810000.uart`) receives a break plus junk, which the serial core turned into SysRq commands; SysRq `f` (OOM kill) at ~2.8 s panicked with "Out of memory and no killable processes" and the tablet hung after the Galaxy View logo (cold boots were fine). Verified: 3/3 warm reboots boot in 41 s, no UART SysRq in the log. `/proc/sysrq-trigger` still works |
 | 0017 battery: smart fuel gauge releases its I2C lock (since build 20261015) | `smart_fg_read_block_data()` now unlocks `i2c_lock` | The lock was never released, so the first read of the gauge's firmware byte (the `present` property of `smart-fuelgauge`) blocked every later gauge access: the battery monitor hung and Android showed a frozen percentage, voltage and current until reboot. Verified: values update after reading that property |
+| 0018 sdfat: accept vold's `time_offset=` option (next build) | `fs/sdfat` parses `time_offset=<minutes>` (range ±24 h) and uses it instead of the kernel time zone when converting FAT timestamps, like the upstream `fat` driver; shown in `/proc/mounts` | **FAT32/FAT16 SD cards didn't mount.** Android 16's vold adds `time_offset=` when mounting vfat, and Samsung's `sdfat` (which also serves `vfat` here) rejects unknown options with EINVAL ("failed to parse options"). exFAT and NTFS cards were unaffected. Verified on 20261016 with this kernel: a 64 GB card formatted FAT32 mounts through vold (`time_offset=-300`), survives a reboot, a 200 MB file reads back identical, and timestamps are stored as local time |
 
 ## Device trees
 

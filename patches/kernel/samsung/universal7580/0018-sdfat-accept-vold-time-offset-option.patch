@@ -1,0 +1,93 @@
+diff --git a/fs/sdfat/misc.c b/fs/sdfat/misc.c
+index f12096c1..34f97ae8 100644
+--- a/fs/sdfat/misc.c
++++ b/fs/sdfat/misc.c
+@@ -182,7 +182,9 @@ void sdfat_time_fat2unix(struct sdfat_sb_info *sbi, struct timespec *ts,
+ 			+ (year * 365 + ld + accum_days_in_year[tp->Month]
+ 			+ (tp->Day - 1) + DAYS_DELTA_DECADE) * SECS_PER_DAY;
+ 
+-	if (!sbi->options.tz_utc)
++	if (sbi->options.tz_set)
++		ts->tv_sec -= sbi->options.time_offset * SECS_PER_MIN;
++	else if (!sbi->options.tz_utc)
+ 		ts->tv_sec += sys_tz.tz_minuteswest * SECS_PER_MIN;
+ 
+ 	ts->tv_nsec = 0;
+@@ -196,7 +198,9 @@ void sdfat_time_unix2fat(struct sdfat_sb_info *sbi, struct timespec *ts,
+ 	time_t day, month, year;
+ 	time_t ld; /* leap day */
+ 
+-	if (!sbi->options.tz_utc)
++	if (sbi->options.tz_set)
++		second += sbi->options.time_offset * SECS_PER_MIN;
++	else if (!sbi->options.tz_utc)
+ 		second -= sys_tz.tz_minuteswest * SECS_PER_MIN;
+ 
+ 	/* Jan 1 GMT 00:00:00 1980. But what about another time zone? */
+diff --git a/fs/sdfat/sdfat.c b/fs/sdfat/sdfat.c
+index 9aba8edb..389ddf2d 100644
+--- a/fs/sdfat/sdfat.c
++++ b/fs/sdfat/sdfat.c
+@@ -4255,6 +4255,8 @@ static int __sdfat_show_options(struct seq_file *m, struct super_block *sb)
+ 	seq_printf(m, ",namecase=%u", opts->casesensitive);
+ 	if (opts->tz_utc)
+ 		seq_puts(m, ",tz=UTC");
++	else if (opts->tz_set)
++		seq_printf(m, ",time_offset=%d", opts->time_offset);
+ 	if (opts->improved_allocation & SDFAT_ALLOC_DELAY)
+ 		seq_puts(m, ",delay");
+ 	if (opts->improved_allocation & SDFAT_ALLOC_SMART)
+@@ -4444,6 +4446,7 @@ enum {
+ 	Opt_utf8,
+ 	Opt_namecase,
+ 	Opt_tz_utc,
++	Opt_time_offset,
+ 	Opt_adj_hidsect,
+ 	Opt_delay,
+ 	Opt_smart,
+@@ -4479,6 +4482,7 @@ static const match_table_t sdfat_tokens = {
+ 	{Opt_utf8, "utf8"},
+ 	{Opt_namecase, "namecase=%u"},
+ 	{Opt_tz_utc, "tz=UTC"},
++	{Opt_time_offset, "time_offset=%s"},
+ 	{Opt_adj_hidsect, "adj_hid"},
+ 	{Opt_delay, "delay"},
+ 	{Opt_smart, "smart"},
+@@ -4520,6 +4524,8 @@ static int parse_options(struct super_block *sb, char *options, int silent,
+ 	opts->utf8 = 0;
+ 	opts->adj_hidsect = 0;
+ 	opts->tz_utc = 0;
++	opts->tz_set = 0;
++	opts->time_offset = 0;
+ 	opts->improved_allocation = 0;
+ 	opts->amap_opt.pack_ratio = 0;	// Default packing
+ 	opts->amap_opt.sect_per_au = 0;
+@@ -4591,6 +4597,15 @@ static int parse_options(struct super_block *sb, char *options, int silent,
+ 		case Opt_tz_utc:
+ 			opts->tz_utc = 1;
+ 			break;
++		case Opt_time_offset:
++			/* Android vold passes the UTC offset in minutes for vfat */
++			if (match_int(&args[0], &option))
++				return -EINVAL;
++			if (option < -24 * 60 || option > 24 * 60)
++				return -EINVAL;
++			opts->tz_set = 1;
++			opts->time_offset = option;
++			break;
+ 		case Opt_symlink:
+ 			if (match_int(&args[0], &option))
+ 				return 0;
+diff --git a/fs/sdfat/sdfat.h b/fs/sdfat/sdfat.h
+index 6f764210..79b790f1 100644
+--- a/fs/sdfat/sdfat.h
++++ b/fs/sdfat/sdfat.h
+@@ -121,6 +121,8 @@ struct sdfat_mount_options {
+ 	unsigned char casesensitive;
+ 	unsigned char adj_hidsect;
+ 	unsigned char tz_utc;
++	unsigned char tz_set;       /* time_offset= given */
++	int time_offset;            /* minutes east of UTC, from time_offset= */
+ 	unsigned char improved_allocation;
+ 	unsigned char defrag;
+ 	unsigned char symlink;      /* support symlink operation */
