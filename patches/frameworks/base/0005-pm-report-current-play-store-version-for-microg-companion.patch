@@ -1,0 +1,51 @@
+diff --git a/services/core/java/com/android/server/pm/ComputerEngine.java b/services/core/java/com/android/server/pm/ComputerEngine.java
+index 3300f3481..147b82767 100644
+--- a/services/core/java/com/android/server/pm/ComputerEngine.java
++++ b/services/core/java/com/android/server/pm/ComputerEngine.java
+@@ -1502,6 +1502,37 @@ public class ComputerEngine implements Computer {
+                 p.getSigningDetails(), new Signature[]{MICROG_REAL_SIGNATURE});
+     }
+ 
++    // gvwifi: Google's Play Core libraries (e.g. Age Signals 0.0.4) refuse to talk to a Play Store
++    // older than this version code and report PLAY_STORE_VERSION_OUTDATED (-6). The microG
++    // Companion still reports 84022636, so apps using them fail although microG implements the
++    // service. Report this version to ordinary apps for the microG-signed Companion only. The
++    // Companion itself, the system, and app stores / installers (which compare versions to offer
++    // updates) still see the real version code. Install-time version checks don't use this path.
++    private static final long MICROG_VENDING_MIN_VERSION_CODE = 85222500L;
++
++    private void maybeRaiseMicrogVendingVersion(AndroidPackage p, PackageStateInternal ps,
++            PackageInfo packageInfo, int callingUid) {
++        if (!"com.android.vending".equals(p.getPackageName())
++                || packageInfo.getLongVersionCode() >= MICROG_VENDING_MIN_VERSION_CODE
++                || !isMicrogSigned(p)) {
++            return;
++        }
++        final int callingAppId = UserHandle.getAppId(callingUid);
++        if (callingAppId < Process.FIRST_APPLICATION_UID || callingAppId == ps.getAppId()) {
++            return;
++        }
++        if (checkUidPermission(Manifest.permission.REQUEST_INSTALL_PACKAGES, callingUid)
++                        == PackageManager.PERMISSION_GRANTED
++                || checkUidPermission(Manifest.permission.INSTALL_PACKAGES, callingUid)
++                        == PackageManager.PERMISSION_GRANTED) {
++            return;
++        }
++        packageInfo.setLongVersionCode(MICROG_VENDING_MIN_VERSION_CODE);
++        if (packageInfo.applicationInfo != null) {
++            packageInfo.applicationInfo.setVersionCode(MICROG_VENDING_MIN_VERSION_CODE);
++        }
++    }
++
+     private static Optional<Signature> generateFakeSignature(AndroidPackage p) {
+         if (!isMicrogSigned(p)) {
+             return Optional.empty();
+@@ -1606,6 +1637,8 @@ public class ComputerEngine implements Computer {
+                 }
+             });
+ 
++            maybeRaiseMicrogVendingVersion(p, ps, packageInfo, callingUid);
++
+             return packageInfo;
+         } else if ((flags & (MATCH_UNINSTALLED_PACKAGES | MATCH_ARCHIVED_PACKAGES)) != 0
+                 && PackageUserStateUtils.isAvailable(state, flags)) {

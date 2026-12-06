@@ -74,6 +74,7 @@ Build options: `KEEP_GOING=1` (report every failing module in one run), `CCACHE=
 | `packages/inputmethods/LatinIME: 0001` not the default IME | Android 16 enables and selects the first system IME that is `isDefault` with a system-locale subtype, so LatinIME would otherwise win. LatinIME stays installed as an alternative (Settings > Keyboard) |
 | `kernel: 0014` clear and free per-inode fscrypt/fs-verity info | the backport never cleared `i_crypt_info`/`i_verity_info` on inode reuse nor freed them on eviction: recycled inodes inherited a stale Merkle tree (silent EIO on `packages.xml`/`roles.xml`, system_server crash loop) or another file's key (data garbage after reboot) |
 | `frameworks/base: 0004` default system IME with locale-less subtypes | HeliBoard declares its languages at runtime (`method_dummy.xml` has one placeholder subtype without a locale), so it could never match the system locale and first boot fell back to LatinIME. A system IME marked `isDefault` whose XML subtypes name no language now counts as covering any locale |
+| `frameworks/base: 0005` current Play Store version for the microG Companion | Play Age Signals 0.0.4 rejects a Play Store below version code 85222500 (error -6); microG's Companion reports 84022636. Ordinary apps now see 85222500 for the official microG-signed Companion; app stores, the system and the Companion itself see the real version |
 
 ## Keyboard: HeliBoard, Galaxy View fork
 
@@ -142,7 +143,7 @@ adb shell settings put system min_refresh_rate 60.0
 adb shell settings put system peak_refresh_rate 60.0
 ```
 
-- **Now set to 1** (one app at a time) — see also `disabled-apps.txt` (24
+- **Now set to 3 in the ROM overlay** (was 1 up to 20261016; 1 killed microG's Age Signals service as soon as an app bound it) — see also `disabled-apps.txt` (24
   unused system apps disabled with `pm disable-user`; `pm enable <pkg>` to undo),
   status-bar battery % on (`lineagesettings system
   status_bar_show_battery_percent=2`), plain wallpaper `solid-wallpaper.png`.

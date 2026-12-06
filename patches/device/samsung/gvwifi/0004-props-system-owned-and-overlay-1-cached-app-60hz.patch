@@ -1,5 +1,5 @@
 From: gvwifi-los23 build kit
-Subject: [PATCH] gvwifi: system-owned wm prop; 1 cached app; 60 Hz peak refresh
+Subject: [PATCH] gvwifi: system-owned wm prop; 3 cached apps; 60 Hz peak refresh
 
 ---
 diff --git a/overlay/frameworks/base/core/res/res/values/config.xml b/overlay/frameworks/base/core/res/res/values/config.xml
@@ -11,7 +11,7 @@ index 2b6b48c..76f58fc 100644
  
      <!-- Low-RAM optimizations: limit cached/background processes -->
 -    <integer name="config_customizedMaxCachedProcesses">16</integer>
-+    <integer name="config_customizedMaxCachedProcesses">1</integer>
++    <integer name="config_customizedMaxCachedProcesses">3</integer>
  
      <bool name="config_supportsMultiWindow">false</bool>
      <bool name="config_freeformWindowManagement">false</bool>

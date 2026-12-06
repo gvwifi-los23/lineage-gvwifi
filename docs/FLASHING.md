@@ -68,7 +68,7 @@ screen with the backlight on**, then the LineageOS animation. Don't interrupt it
 ever fails to finish, the kernel restarts into recovery after 15 minutes, with the log saved.
 
 **6. Setup wizard.** The ROM already has the performance tuning (0.5x animations, 60 Hz,
-1 cached app, battery %, core apps speed-compiled). Everything after this is optional.
+3 cached apps, battery %, core apps speed-compiled). Everything after this is optional.
 - **Apps:** APKs (e.g. microG, which is two normal apps, not a recovery zip) can be installed
   without a PC: copy them to the tablet or SD card and open them in the **Files** app (allow
   installing from that source when asked; microG Services first, then the Companion). From a PC:
