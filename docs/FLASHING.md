@@ -1,4 +1,4 @@
-# Galaxy View SM-T670: stock to LineageOS 23.2 (Android 16), unofficial gvwifi build 2026-09-28
+# Galaxy View SM-T670: stock to LineageOS 23.2 (Android 16), unofficial gvwifi build 2026-12-06
 
 Everything here flashes a **Wi-Fi SM-T670 (`gvwifi`)** from Samsung stock firmware to this
 build. **Doing this from stock erases the tablet.**
@@ -52,11 +52,11 @@ partition), stop:** this build would bootloop on that unit.
 data / factory reset** > confirm.
 
 **4. Sideload the ROM.** Check the zip first:
-`certutil -hashfile lineage-23.2-20261016-UNOFFICIAL-gvwifi.zip SHA256`
-must match the `.sha256` file in the release (for 20261016:
-`2dc6b85a0aa117557a7b3e5b86fa776a70eefa200be91107ca3eeca6866ebfc0`).
+`certutil -hashfile lineage-23.2-20261206-UNOFFICIAL-gvwifi.zip SHA256`
+must match the `.sha256` file in the release (for 20261206:
+`b5cf07e1fbf52bfd87a0eca71b4508a9309f42e7ed1ac952874da0648698e977`).
 Then in recovery: *Apply update* > *Apply from ADB*, and on the PC:
-`adb sideload lineage-23.2-20261016-UNOFFICIAL-gvwifi.zip`
+`adb sideload lineage-23.2-20261206-UNOFFICIAL-gvwifi.zip`
 - The PC shows the progress stopping near **47%** with `Total xfer: 1.00x`. That's **normal**.
 - If the tablet says *Now send the package* but `adb devices` shows nothing, run
   `adb kill-server` on the PC and try again. If it still doesn't appear, choose *Reboot to
@@ -101,6 +101,11 @@ Tested 2026-11-28 on 20261016 with [MindTheGapps 16.0.0 **arm**](https://github.
   maintainer-built Companion. If you installed it, uninstall `com.android.vending` first (the signatures differ), then install the
   official one. Apps installed before the new Companion may show a Google Play license error;
   reinstalling them fixes it.
+- **SD cards:** FAT32, exFAT, NTFS, ext4 and f2fs cards work as portable storage. FAT32 needs
+  build 20261206 or newer (older builds rejected FAT32/FAT16 cards).
+- **Apps that check your age through Google Play** (Play Age Signals) need build 20261206 or
+  newer with microG: Google's library rejects microG 0.3.18's Companion version number, and the ROM
+  now reports a current Play Store version to apps for the official microG Companion.
 - Aurora's home page may crash (Aurora bug). Use search, or open an app page from the PC:
   `adb shell am start -a android.intent.action.VIEW -d market://details?id=<package> -p com.aurora.store`
 - Updating later: sideload the new zip from recovery, no wipe needed (but see below for
