@@ -1,0 +1,183 @@
+diff --git a/drivers/hid/uhid.c b/drivers/hid/uhid.c
+index ec36c48f..16e87775 100644
+--- a/drivers/hid/uhid.c
++++ b/drivers/hid/uhid.c
+@@ -161,10 +161,12 @@ static int uhid_hid_input(struct input_dev *input, unsigned int type,
+ 		break;
+ 
+ 	default:
+-		ev->type = UHID_OUTPUT_EV;
+-		ev->u.output_ev.type = type;
+-		ev->u.output_ev.code = code;
+-		ev->u.output_ev.value = value;
++		/*
++		 * UHID_OUTPUT_EV is obsolete: Android's Bluetooth stack logs an
++		 * error for each one, i.e. for every key press.
++		 */
++		kfree(ev);
++		return 0;
+ 	}
+ 
+ 	spin_lock_irqsave(&uhid->qlock, flags);
+@@ -494,6 +496,68 @@ err_free:
+ 	return ret;
+ }
+ 
++static int uhid_dev_create2(struct uhid_device *uhid,
++			    const struct uhid_event *ev)
++{
++	struct hid_device *hid;
++	int ret;
++
++	if (uhid->running)
++		return -EALREADY;
++
++	uhid->rd_size = ev->u.create2.rd_size;
++	if (uhid->rd_size <= 0 || uhid->rd_size > HID_MAX_DESCRIPTOR_SIZE)
++		return -EINVAL;
++
++	uhid->rd_data = kmemdup(ev->u.create2.rd_data, uhid->rd_size,
++				GFP_KERNEL);
++	if (!uhid->rd_data)
++		return -ENOMEM;
++
++	hid = hid_allocate_device();
++	if (IS_ERR(hid)) {
++		ret = PTR_ERR(hid);
++		goto err_free;
++	}
++
++	strlcpy(hid->name, ev->u.create2.name,
++		min(sizeof(hid->name), sizeof(ev->u.create2.name)));
++	strlcpy(hid->phys, ev->u.create2.phys,
++		min(sizeof(hid->phys), sizeof(ev->u.create2.phys)));
++	strlcpy(hid->uniq, ev->u.create2.uniq,
++		min(sizeof(hid->uniq), sizeof(ev->u.create2.uniq)));
++
++	hid->ll_driver = &uhid_hid_driver;
++	hid->hid_get_raw_report = uhid_hid_get_raw;
++	hid->hid_output_raw_report = uhid_hid_output_raw;
++	hid->bus = ev->u.create2.bus;
++	hid->vendor = ev->u.create2.vendor;
++	hid->product = ev->u.create2.product;
++	hid->version = ev->u.create2.version;
++	hid->country = ev->u.create2.country;
++	hid->driver_data = uhid;
++	hid->dev.parent = uhid_misc.this_device;
++
++	uhid->hid = hid;
++	uhid->running = true;
++
++	ret = hid_add_device(hid);
++	if (ret) {
++		hid_err(hid, "Cannot register HID device\n");
++		goto err_hid;
++	}
++
++	return 0;
++
++err_hid:
++	hid_destroy_device(hid);
++	uhid->hid = NULL;
++	uhid->running = false;
++err_free:
++	kfree(uhid->rd_data);
++	return ret;
++}
++
+ static int uhid_dev_destroy(struct uhid_device *uhid)
+ {
+ 	if (!uhid->running)
+@@ -522,6 +586,17 @@ static int uhid_dev_input(struct uhid_device *uhid, struct uhid_event *ev)
+ 	return 0;
+ }
+ 
++static int uhid_dev_input2(struct uhid_device *uhid, struct uhid_event *ev)
++{
++	if (!uhid->running)
++		return -EINVAL;
++
++	hid_input_report(uhid->hid, HID_INPUT_REPORT, ev->u.input2.data,
++			 min_t(size_t, ev->u.input2.size, UHID_DATA_MAX), 0);
++
++	return 0;
++}
++
+ static int uhid_dev_feature_answer(struct uhid_device *uhid,
+ 				   struct uhid_event *ev)
+ {
+@@ -664,6 +739,12 @@ static ssize_t uhid_char_write(struct file *file, const char __user *buffer,
+ 	case UHID_INPUT:
+ 		ret = uhid_dev_input(uhid, &uhid->input_buf);
+ 		break;
++	case UHID_CREATE2:
++		ret = uhid_dev_create2(uhid, &uhid->input_buf);
++		break;
++	case UHID_INPUT2:
++		ret = uhid_dev_input2(uhid, &uhid->input_buf);
++		break;
+ 	case UHID_FEATURE_ANSWER:
+ 		ret = uhid_dev_feature_answer(uhid, &uhid->input_buf);
+ 		break;
+diff --git a/include/uapi/linux/uhid.h b/include/uapi/linux/uhid.h
+index e9ed951e..76af86c9 100644
+--- a/include/uapi/linux/uhid.h
++++ b/include/uapi/linux/uhid.h
+@@ -21,6 +21,7 @@
+ 
+ #include <linux/input.h>
+ #include <linux/types.h>
++#include <linux/hid.h>
+ 
+ enum uhid_event_type {
+ 	UHID_CREATE,
+@@ -34,6 +35,8 @@ enum uhid_event_type {
+ 	UHID_INPUT,
+ 	UHID_FEATURE,
+ 	UHID_FEATURE_ANSWER,
++	UHID_CREATE2,
++	UHID_INPUT2,
+ };
+ 
+ struct uhid_create_req {
+@@ -50,6 +53,19 @@ struct uhid_create_req {
+ 	__u32 country;
+ } __attribute__((__packed__));
+ 
++struct uhid_create2_req {
++	__u8 name[128];
++	__u8 phys[64];
++	__u8 uniq[64];
++	__u16 rd_size;
++	__u16 bus;
++	__u32 vendor;
++	__u32 product;
++	__u32 version;
++	__u32 country;
++	__u8 rd_data[HID_MAX_DESCRIPTOR_SIZE];
++} __attribute__((__packed__));
++
+ #define UHID_DATA_MAX 4096
+ 
+ enum uhid_report_type {
+@@ -63,6 +79,11 @@ struct uhid_input_req {
+ 	__u16 size;
+ } __attribute__((__packed__));
+ 
++struct uhid_input2_req {
++	__u16 size;
++	__u8 data[UHID_DATA_MAX];
++} __attribute__((__packed__));
++
+ struct uhid_output_req {
+ 	__u8 data[UHID_DATA_MAX];
+ 	__u16 size;
+@@ -98,6 +119,8 @@ struct uhid_event {
+ 		struct uhid_output_ev_req output_ev;
+ 		struct uhid_feature_req feature;
+ 		struct uhid_feature_answer_req feature_answer;
++		struct uhid_create2_req create2;
++		struct uhid_input2_req input2;
+ 	} u;
+ } __attribute__((__packed__));
+ 
