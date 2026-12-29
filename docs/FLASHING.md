@@ -1,4 +1,4 @@
-# Galaxy View SM-T670: stock to LineageOS 23.2 (Android 16), unofficial gvwifi build 2026-12-06
+# Galaxy View SM-T670: stock to LineageOS 23.2 (Android 16), unofficial gvwifi build 2026-12-29
 
 Everything here flashes a **Wi-Fi SM-T670 (`gvwifi`)** from Samsung stock firmware to this
 build. **Doing this from stock erases the tablet.**
@@ -52,11 +52,11 @@ partition), stop:** this build would bootloop on that unit.
 data / factory reset** > confirm.
 
 **4. Sideload the ROM.** Check the zip first:
-`certutil -hashfile lineage-23.2-20261206-UNOFFICIAL-gvwifi.zip SHA256`
-must match the `.sha256` file in the release (for 20261206:
-`b5cf07e1fbf52bfd87a0eca71b4508a9309f42e7ed1ac952874da0648698e977`).
+`certutil -hashfile lineage-23.2-20261229-UNOFFICIAL-gvwifi.zip SHA256`
+must match the `.sha256` file in the release (for 20261229:
+`c87734be3b7f87eb80bb76d69ab4368e315ca95f60b986f3dafe5eb391e32eca`).
 Then in recovery: *Apply update* > *Apply from ADB*, and on the PC:
-`adb sideload lineage-23.2-20261206-UNOFFICIAL-gvwifi.zip`
+`adb sideload lineage-23.2-20261229-UNOFFICIAL-gvwifi.zip`
 - The PC shows the progress stopping near **47%** with `Total xfer: 1.00x`. That's **normal**.
 - If the tablet says *Now send the package* but `adb devices` shows nothing, run
   `adb kill-server` on the PC and try again. If it still doesn't appear, choose *Reboot to
