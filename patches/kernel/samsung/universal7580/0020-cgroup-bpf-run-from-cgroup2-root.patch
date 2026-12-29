@@ -1,0 +1,534 @@
+cgroup bpf: run Android's programs on every socket
+
+netd attaches its programs to the cgroup2 root, but sockets were linked to
+their net_cls cgroup, so the programs never ran: per-app data usage stayed at 0
+and per-app network rules were not applied.
+
+Run them from the cgroup2 root, and fix what they then rely on:
+- bpf_get_socket_uid() returned the uid of the running task, not the socket's.
+- bpf_get_socket_cookie() always returned 0. cg_sock programs need their own
+  version, since their context is a struct sock.
+- egress ran before the output device was known and missed TCP over IPv6.
+- timewait sockets are not full sockets.
+- add the socket release hook, and do not filter kernel sockets on creation.
+- accepted sockets shared the cookie of their listener.
+The connect, bind, sendmsg, recvmsg and sockopt hooks are still missing.
+---
+diff --git a/include/linux/bpf-cgroup.h b/include/linux/bpf-cgroup.h
+index 738fc24..2a21445 100644
+--- a/include/linux/bpf-cgroup.h
++++ b/include/linux/bpf-cgroup.h
+@@ -14,6 +14,7 @@ struct sock_cgroup_data;
+ #ifdef CONFIG_CGROUP_BPF
+ 
+ extern struct static_key cgroup_bpf_enabled_key;
++extern struct cgroup __rcu *cgroup2_bpf_root;
+ #define cgroup_bpf_enabled static_key_false(&cgroup_bpf_enabled_key)
+ 
+ /*
+@@ -125,6 +126,16 @@ int __cgroup_bpf_run_filter_sock_ops(struct sock *sk,
+ 	__ret;								       \
+ })
+ 
++#define BPF_CGROUP_RUN_PROG_INET_SOCK_RELEASE(sk)			       \
++({									       \
++	int __ret = 0;							       \
++	if (cgroup_bpf_enabled && sk) {					       \
++		__ret = __cgroup_bpf_run_filter_sk(sk,			       \
++						 BPF_CGROUP_INET_SOCK_RELEASE); \
++	}								       \
++	__ret;								       \
++})
++
+ #define BPF_CGROUP_RUN_PROG_SOCK_OPS(sock_ops)				       \
+ ({									       \
+ 	int __ret = 0;							       \
+@@ -148,6 +159,7 @@ static inline int cgroup_bpf_inherit(struct cgroup *cgrp) { return 0; }
+ #define BPF_CGROUP_RUN_PROG_INET_INGRESS(sk,skb) ({ 0; })
+ #define BPF_CGROUP_RUN_PROG_INET_EGRESS(sk,skb) ({ 0; })
+ #define BPF_CGROUP_RUN_PROG_INET_SOCK(sk) ({ 0; })
++#define BPF_CGROUP_RUN_PROG_INET_SOCK_RELEASE(sk) ({ 0; })
+ #define BPF_CGROUP_RUN_PROG_SOCK_OPS(sock_ops) ({ 0; })
+ 
+ #endif /* CONFIG_CGROUP_BPF */
+diff --git a/include/net/sock.h b/include/net/sock.h
+index adc3431..743d65d 100644
+--- a/include/net/sock.h
++++ b/include/net/sock.h
+@@ -420,6 +420,8 @@ struct sock {
+ #endif
+ 	/* Backported from Linux 4.13: per-socket cookie for SO_COOKIE */
+ 	atomic64_t		sk_cookie;
++	/* last known owner, see sock_net_uid() */
++	kuid_t			sk_uid;
+ };
+ 
+ /*
+@@ -1750,6 +1752,7 @@ static inline void sock_graft(struct sock *sk, struct socket *parent)
+ }
+ 
+ extern kuid_t sock_i_uid(struct sock *sk);
++extern kuid_t sock_net_uid(struct sock *sk);
+ extern unsigned long sock_i_ino(struct sock *sk);
+ 
+ static inline struct dst_entry *
+diff --git a/kernel/bpf/cgroup.c b/kernel/bpf/cgroup.c
+index 14fbe49..4e38dc3 100644
+--- a/kernel/bpf/cgroup.c
++++ b/kernel/bpf/cgroup.c
+@@ -34,14 +34,12 @@ static inline struct cgroup *cgroup_parent(struct cgroup *cgrp)
+ 
+ /* sk_fullsock is now defined in include/linux/bpf-cgroup.h */
+ 
+-static inline struct cgroup *sock_cgroup_ptr(struct sock_cgroup_data *skcd)
+-{
+-#ifdef CONFIG_CGROUP_BPF
+-	return skcd->cgroup;
+-#else
+-	return NULL;
+-#endif
+-}
++/*
++ * Root of the cgroup2 hierarchy, NULL while it is not mounted. Android attaches
++ * its programs to this cgroup only, so they apply to every socket. Programs
++ * attached to a child cgroup are not run. Set and cleared in kernel/cgroup.c.
++ */
++struct cgroup __rcu *cgroup2_bpf_root __read_mostly;
+ 
+ /* 
+  * TODO: Implement proper descendant iteration for 3.10.
+@@ -514,24 +512,29 @@ int __cgroup_bpf_run_filter_skb(struct sock *sk,
+ 	unsigned int offset = skb->data - skb_network_header(skb);
+ 	struct sock *save_sk;
+ 	struct cgroup *cgrp;
+-	int ret;
++	int ret = 1;
+ 
+-	if (!sk || !sk_fullsock(sk))
++	/* a timewait socket is not a struct sock: only sock_common is valid */
++	if (!sk || sk->sk_state == TCP_TIME_WAIT)
+ 		return 0;
+ 
+ 	if (sk->sk_family != AF_INET && sk->sk_family != AF_INET6)
+ 		return 0;
+ 
+-	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+-	if (!cgrp)
+-		return 0;
+-	save_sk = skb->sk;
+-	skb->sk = sk;
+-	__skb_push(skb, offset);
+-	ret = BPF_PROG_RUN_ARRAY_CHECK(cgrp->bpf.effective[type], skb,
+-				 bpf_prog_run_save_cb);
+-	__skb_pull(skb, offset);
+-	skb->sk = save_sk;
++	rcu_read_lock();
++	cgrp = rcu_dereference(cgroup2_bpf_root);
++	if (cgrp) {
++		save_sk = skb->sk;
++		skb->sk = sk;
++		__skb_push(skb, offset);
++		preempt_disable();
++		ret = BPF_PROG_RUN_ARRAY_CHECK(cgrp->bpf.effective[type], skb,
++					 bpf_prog_run_save_cb);
++		preempt_enable();
++		__skb_pull(skb, offset);
++		skb->sk = save_sk;
++	}
++	rcu_read_unlock();
+ 	return ret == 1 ? 0 : -EPERM;
+ }
+ EXPORT_SYMBOL(__cgroup_bpf_run_filter_skb);
+@@ -553,17 +556,20 @@ int __cgroup_bpf_run_filter_sk(struct sock *sk,
+ 			       enum bpf_attach_type type)
+ {
+ 	struct cgroup *cgrp;
+-	int ret;
++	int ret = 1;
+ 
+ 	if (!sk)
+ 		return 0;
+ 
+-	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+-
+-	if (!cgrp)
+-		return 0;
+-
+-	ret = BPF_PROG_RUN_ARRAY_CHECK(cgrp->bpf.effective[type], sk, BPF_PROG_RUN);
++	rcu_read_lock();
++	cgrp = rcu_dereference(cgroup2_bpf_root);
++	if (cgrp) {
++		preempt_disable();
++		ret = BPF_PROG_RUN_ARRAY_CHECK(cgrp->bpf.effective[type], sk,
++					       BPF_PROG_RUN);
++		preempt_enable();
++	}
++	rcu_read_unlock();
+ 	return ret == 1 ? 0 : -EPERM;
+ }
+ EXPORT_SYMBOL(__cgroup_bpf_run_filter_sk);
+@@ -588,44 +594,30 @@ int __cgroup_bpf_run_filter_sock_ops(struct sock *sk,
+ 				     struct bpf_sock_ops_kern *sock_ops,
+ 				     enum bpf_attach_type type)
+ {
+-	struct cgroup *cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+-	int ret;
+-
+-	if (!cgrp)
+-		return 0;
++	struct cgroup *cgrp;
++	int ret = 1;
+ 
+-	ret = BPF_PROG_RUN_ARRAY_CHECK(cgrp->bpf.effective[type], sock_ops,
+-				 BPF_PROG_RUN);
++	rcu_read_lock();
++	cgrp = rcu_dereference(cgroup2_bpf_root);
++	if (cgrp) {
++		preempt_disable();
++		ret = BPF_PROG_RUN_ARRAY_CHECK(cgrp->bpf.effective[type],
++					       sock_ops, BPF_PROG_RUN);
++		preempt_enable();
++	}
++	rcu_read_unlock();
+ 	return ret == 1 ? 0 : -EPERM;
+ }
+ EXPORT_SYMBOL(__cgroup_bpf_run_filter_sock_ops);
+ 
++/* Programs run from cgroup2_bpf_root, so sockets need no cgroup of their own. */
+ void cgroup_sk_alloc(struct sock_cgroup_data *skcd)
+ {
+-	struct cgroup *cgrp = NULL;
+-
+-	rcu_read_lock();
+-#if IS_ENABLED(CONFIG_NET_CLS_CGROUP)
+-	{
+-		struct cgroup_subsys_state *css;
+-		css = task_subsys_state(current, net_cls_subsys_id);
+-		if (css)
+-			cgrp = css->cgroup;
+-	}
+-#endif
+-	if (cgrp) {
+-		atomic_inc(&cgrp->count);
+-		skcd->cgroup = cgrp;
+-	} else {
+-		skcd->cgroup = NULL;
+-	}
+-	rcu_read_unlock();
++	skcd->cgroup = NULL;
+ }
+ EXPORT_SYMBOL(cgroup_sk_alloc);
+ 
+ void cgroup_sk_free(struct sock_cgroup_data *skcd)
+ {
+-	if (skcd->cgroup)
+-		cgroup_put(skcd->cgroup);
+ }
+ EXPORT_SYMBOL(cgroup_sk_free);
+diff --git a/kernel/cgroup.c b/kernel/cgroup.c
+index 5e2f8cb..468a882 100644
+--- a/kernel/cgroup.c
++++ b/kernel/cgroup.c
+@@ -1760,6 +1760,13 @@ static void cgroup_kill_sb(struct super_block *sb) {
+ 	BUG_ON(root->number_of_cgroups != 1);
+ 	BUG_ON(!list_empty(&cgrp->children));
+ 
++#ifdef CONFIG_CGROUP_BPF
++	if (rcu_access_pointer(cgroup2_bpf_root) == cgrp) {
++		RCU_INIT_POINTER(cgroup2_bpf_root, NULL);
++		synchronize_rcu();
++	}
++#endif
++
+ 	mutex_lock(&cgroup_mutex);
+ 	mutex_lock(&cgroup_root_mutex);
+ 
+@@ -4851,7 +4858,18 @@ static struct dentry *cgroup2_mount(struct file_system_type *fs_type,
+ 	 * controllers attached, which is valid in Cgroup v1 and avoids 
+ 	 * conflict (EBUSY) with other controller mounts.
+ 	 */
+-	return cgroup_mount(fs_type, flags, unused_dev_name, "none,name=cgroup2");
++	struct dentry *dentry;
++
++	dentry = cgroup_mount(fs_type, flags, unused_dev_name,
++			      "none,name=cgroup2");
++#ifdef CONFIG_CGROUP_BPF
++	if (!IS_ERR(dentry)) {
++		struct cgroupfs_root *root = dentry->d_sb->s_fs_info;
++
++		rcu_assign_pointer(cgroup2_bpf_root, &root->top_cgroup);
++	}
++#endif
++	return dentry;
+ }
+ 
+ static struct file_system_type cgroup2_fs_type = {
+diff --git a/net/core/filter.c b/net/core/filter.c
+index cca0ae8..179579a 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -2361,7 +2361,11 @@ static const struct bpf_func_proto bpf_setsockopt_proto = {
+ /* Socket helper functions for Android 16 BPF */
+ BPF_CALL_1(bpf_get_socket_cookie, struct sk_buff *, skb)
+ {
+-	return 0;
++	struct sock *sk = skb->sk;
++
++	if (!sk || sk->sk_state == TCP_TIME_WAIT)
++		return 0;
++	return sock_gen_cookie(sk);
+ }
+ 
+ static const struct bpf_func_proto bpf_get_socket_cookie_proto = {
+@@ -2371,19 +2375,39 @@ static const struct bpf_func_proto bpf_get_socket_cookie_proto = {
+ 	.arg1_type      = ARG_PTR_TO_CTX,
+ };
+ 
++/* For program types whose context is not an skb or a sock */
++BPF_CALL_1(bpf_get_socket_cookie_none, void *, ctx)
++{
++	return 0;
++}
++
++static const struct bpf_func_proto bpf_get_socket_cookie_none_proto = {
++	.func           = bpf_get_socket_cookie_none,
++	.gpl_only       = false,
++	.ret_type       = RET_INTEGER,
++	.arg1_type      = ARG_PTR_TO_CTX,
++};
++
++BPF_CALL_1(bpf_get_socket_cookie_sock, struct sock *, sk)
++{
++	return sock_gen_cookie(sk);
++}
++
++static const struct bpf_func_proto bpf_get_socket_cookie_sock_proto = {
++	.func           = bpf_get_socket_cookie_sock,
++	.gpl_only       = false,
++	.ret_type       = RET_INTEGER,
++	.arg1_type      = ARG_PTR_TO_CTX,
++};
++
+ BPF_CALL_1(bpf_get_socket_uid, struct sk_buff *, skb)
+ {
+-	struct sock *sk;
+-	
+-	if (!skb || !skb->sk)
+-		return overflowuid;
+-	
+-	sk = skb->sk;
+-	if (!sk || !sk->sk_socket)
++	struct sock *sk = skb->sk;
++
++	if (!sk || sk->sk_state == TCP_TIME_WAIT)
+ 		return overflowuid;
+-	
+-	/* In 3.10, we use current_fsuid() as fallback */
+-	return from_kuid_munged(sock_net(sk)->user_ns, current_fsuid());
++
++	return from_kuid_munged(sock_net(sk)->user_ns, sock_net_uid(sk));
+ }
+ 
+ static const struct bpf_func_proto bpf_get_socket_uid_proto = {
+@@ -2540,7 +2564,7 @@ sock_filter_func_proto(enum bpf_func_id func_id)
+ 	case BPF_FUNC_get_current_uid_gid:
+ 		return &bpf_get_current_uid_gid_proto;
+ 	case BPF_FUNC_get_socket_cookie:
+-		return &bpf_get_socket_cookie_proto;
++		return &bpf_get_socket_cookie_none_proto;
+ 	case BPF_FUNC_sk_storage_get:
+ 		return &bpf_sk_storage_get_proto;
+ 	case BPF_FUNC_sk_storage_delete:
+@@ -2550,6 +2574,15 @@ sock_filter_func_proto(enum bpf_func_id func_id)
+ 	}
+ }
+ 
++static const struct bpf_func_proto *
++cg_sock_func_proto(enum bpf_func_id func_id)
++{
++	/* here, and only here, the context is a struct sock */
++	if (func_id == BPF_FUNC_get_socket_cookie)
++		return &bpf_get_socket_cookie_sock_proto;
++	return sock_filter_func_proto(func_id);
++}
++
+ static const struct bpf_func_proto * __attribute__((unused))
+ sk_filter_func_proto(enum bpf_func_id func_id)
+ {
+@@ -3445,7 +3478,7 @@ static u32 sock_filter_convert_ctx_access(enum bpf_access_type type,
+ }
+ 
+ const struct bpf_verifier_ops cg_sock_prog_ops = {
+-	.get_func_proto		= sock_filter_func_proto,
++	.get_func_proto		= cg_sock_func_proto,
+ 	.is_valid_access	= sock_filter_is_valid_access,
+ 	.convert_ctx_access	= sock_filter_convert_ctx_access,
+ };
+diff --git a/net/core/sock.c b/net/core/sock.c
+index 23b83b8..e6b07a4 100644
+--- a/net/core/sock.c
++++ b/net/core/sock.c
+@@ -1502,6 +1502,8 @@ struct sock *sk_clone_lock(const struct sock *sk, const gfp_t priority)
+ 		/* Copy cgroup data from parent socket */
+ 		newsk->sk_cgrp_data.cgroup = sk->sk_cgrp_data.cgroup;
+ #endif
++		/* a cookie names one socket: do not share the listener's */
++		atomic64_set(&newsk->sk_cookie, 0);
+ 
+ 		newsk->sk_prot_creator = sk->sk_prot;
+ 
+@@ -1679,6 +1681,22 @@ kuid_t sock_i_uid(struct sock *sk)
+ }
+ EXPORT_SYMBOL(sock_i_uid);
+ 
++/*
++ * Like sock_i_uid(), but a socket that was closed while data was still queued
++ * keeps its last owner, and an unaccepted one has its listener's.
++ */
++kuid_t sock_net_uid(struct sock *sk)
++{
++	kuid_t uid;
++
++	read_lock_bh(&sk->sk_callback_lock);
++	if (sk->sk_socket)
++		sk->sk_uid = SOCK_INODE(sk->sk_socket)->i_uid;
++	uid = sk->sk_uid;
++	read_unlock_bh(&sk->sk_callback_lock);
++	return uid;
++}
++
+ unsigned long sock_i_ino(struct sock *sk)
+ {
+ 	unsigned long ino;
+diff --git a/net/ipv4/af_inet.c b/net/ipv4/af_inet.c
+index e64bc9e..8eb2940 100644
+--- a/net/ipv4/af_inet.c
++++ b/net/ipv4/af_inet.c
+@@ -432,7 +432,7 @@ lookup_protocol:
+ 	}
+ 
+ 	/* Run cgroup BPF socket creation filter */
+-	if (!err) {
++	if (!err && !kern) {
+ 		err = BPF_CGROUP_RUN_PROG_INET_SOCK(sk);
+ 		if (err) {
+ 			sk_common_release(sk);
+@@ -458,6 +458,9 @@ int inet_release(struct socket *sock)
+ 	if (sk) {
+ 		long timeout;
+ 
++		/* lets Android drop the traffic tag of this socket */
++		BPF_CGROUP_RUN_PROG_INET_SOCK_RELEASE(sk);
++
+ 		sock_rps_reset_flow(sk);
+ 
+ 		/* Applications forget to leave groups before exiting */
+diff --git a/net/ipv4/ip_output.c b/net/ipv4/ip_output.c
+index 1986f5d..086adc4 100644
+--- a/net/ipv4/ip_output.c
++++ b/net/ipv4/ip_output.c
+@@ -95,20 +95,10 @@ EXPORT_SYMBOL(ip_send_check);
+ int __ip_local_out(struct sk_buff *skb)
+ {
+ 	struct iphdr *iph = ip_hdr(skb);
+-	struct sock *sk = skb->sk;
+ 
+ 	iph->tot_len = htons(skb->len);
+ 	ip_send_check(iph);
+ 
+-	/* Run cgroup BPF egress filter before netfilter */
+-	if (sk) {
+-		int ret = BPF_CGROUP_RUN_PROG_INET_EGRESS(sk, skb);
+-		if (ret) {
+-			kfree_skb(skb);
+-			return ret;
+-		}
+-	}
+-
+ 	skb->protocol = htons(ETH_P_IP);
+ 
+ 	return nf_hook(NFPROTO_IPV4, NF_INET_LOCAL_OUT, skb, NULL,
+@@ -235,6 +225,16 @@ static inline int ip_skb_dst_mtu(struct sk_buff *skb)
+ 
+ static int ip_finish_output(struct sk_buff *skb)
+ {
++	struct sock *sk = skb->sk;
++	int ret;
++
++	/* skb->dev is the output device here, as the programs expect */
++	ret = BPF_CGROUP_RUN_PROG_INET_EGRESS(sk, skb);
++	if (ret) {
++		kfree_skb(skb);
++		return ret;
++	}
++
+ #if defined(CONFIG_NETFILTER) && defined(CONFIG_XFRM)
+ 	/* Policy lookup after SNAT yielded a new policy */
+ 	if (skb_dst(skb)->xfrm != NULL) {
+diff --git a/net/ipv6/af_inet6.c b/net/ipv6/af_inet6.c
+index 2e72e89..517d4a3 100644
+--- a/net/ipv6/af_inet6.c
++++ b/net/ipv6/af_inet6.c
+@@ -272,7 +272,7 @@ lookup_protocol:
+ 	}
+ 
+ 	/* Run cgroup BPF socket creation filter */
+-	if (!err) {
++	if (!err && !kern) {
+ 		err = BPF_CGROUP_RUN_PROG_INET_SOCK(sk);
+ 		if (err) {
+ 			sk_common_release(sk);
+diff --git a/net/ipv6/ip6_output.c b/net/ipv6/ip6_output.c
+index 72b171f..b11e250 100644
+--- a/net/ipv6/ip6_output.c
++++ b/net/ipv6/ip6_output.c
+@@ -60,22 +60,12 @@
+ int __ip6_local_out(struct sk_buff *skb)
+ {
+ 	int len;
+-	struct sock *sk = skb->sk;
+ 
+ 	len = skb->len - sizeof(struct ipv6hdr);
+ 	if (len > IPV6_MAXPLEN)
+ 		len = 0;
+ 	ipv6_hdr(skb)->payload_len = htons(len);
+ 
+-	/* Run cgroup BPF egress filter before netfilter */
+-	if (sk) {
+-		int ret = BPF_CGROUP_RUN_PROG_INET_EGRESS(sk, skb);
+-		if (ret) {
+-			kfree_skb(skb);
+-			return ret;
+-		}
+-	}
+-
+ 	return nf_hook(NFPROTO_IPV6, NF_INET_LOCAL_OUT, skb, NULL,
+ 		       skb_dst(skb)->dev, dst_output);
+ }
+@@ -160,6 +150,16 @@ static int ip6_finish_output2(struct sk_buff *skb)
+ 
+ static int ip6_finish_output(struct sk_buff *skb)
+ {
++	struct sock *sk = skb->sk;
++	int ret;
++
++	/* skb->dev is the output device here, as the programs expect */
++	ret = BPF_CGROUP_RUN_PROG_INET_EGRESS(sk, skb);
++	if (ret) {
++		kfree_skb(skb);
++		return ret;
++	}
++
+ 	if ((skb->len > ip6_skb_dst_mtu(skb) && !skb_is_gso(skb)) ||
+ 	    dst_allfrag(skb_dst(skb)) ||
+ 	    (IP6CB(skb)->frag_max_size && skb->len > IP6CB(skb)->frag_max_size))
+@@ -179,6 +178,9 @@ int ip6_output(struct sk_buff *skb)
+ 		return 0;
+ 	}
+ 
++	skb->protocol = htons(ETH_P_IPV6);
++	skb->dev = dev;
++
+ 	return NF_HOOK_COND(NFPROTO_IPV6, NF_INET_POST_ROUTING, skb, NULL, dev,
+ 			    ip6_finish_output,
+ 			    !(IP6CB(skb)->flags & IP6SKB_REROUTED));
