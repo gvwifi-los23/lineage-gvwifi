@@ -1,0 +1,46 @@
+diff --git a/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java b/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
+index d8d3b7a58..4028ee1dc 100644
+--- a/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
++++ b/services/core/java/com/android/server/pm/parsing/PackageInfoUtils.java
+@@ -45,6 +45,7 @@ import android.content.pm.SigningDetails;
+ import android.content.pm.SigningInfo;
+ import android.content.pm.ValidPurposeInfo;
+ import android.content.pm.overlay.OverlayPaths;
++import android.os.Bundle;
+ import android.os.Environment;
+ import android.os.PatternMatcher;
+ import android.os.UserHandle;
+@@ -381,10 +382,33 @@ public class PackageInfoUtils {
+         return null;
+     }
+ 
++    // Application meta-data that every app built with Flutter's current embedding declares.
++    private static final String FLUTTER_EMBEDDING_KEY = "flutterEmbedding";
++    // Application meta-data the Flutter engine reads to choose its renderer.
++    private static final String FLUTTER_ENABLE_IMPELLER_KEY =
++            "io.flutter.embedding.android.EnableImpeller";
++
++    /**
++     * gvwifi: Flutter's Impeller renderer crashes in this device's Mali-T720 GLES driver (r15p0,
++     * SIGSEGV on the raster thread). Report Impeller as disabled so Flutter apps fall back to
++     * the Skia renderer, which works.
++     */
++    private static void disableFlutterImpeller(ApplicationInfo ai) {
++        final Bundle metaData = ai.metaData;
++        if (metaData == null || !metaData.containsKey(FLUTTER_EMBEDDING_KEY)) {
++            return;
++        }
++        // The Bundle is shared with the parsed package: change a copy.
++        ai.metaData = new Bundle(metaData);
++        ai.metaData.putBoolean(FLUTTER_ENABLE_IMPELLER_KEY, false);
++    }
++
+     private static void updateApplicationInfo(ApplicationInfo ai, long flags,
+             PackageUserState state) {
+         if ((flags & PackageManager.GET_META_DATA) == 0) {
+             ai.metaData = null;
++        } else {
++            disableFlutterImpeller(ai);
+         }
+         if ((flags & PackageManager.GET_SHARED_LIBRARY_FILES) == 0) {
+             ai.sharedLibraryFiles = null;
